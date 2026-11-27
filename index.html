@@ -1605,6 +1605,14 @@ window.addEventListener('message',async e=>{
   if(d.id&&d.id===WL_LAST_ID)return;WL_LAST_ID=d.id;
   try{e.source&&e.source.postMessage({type:'ktaudit-ack'},WL_ORIGIN);}catch(_){}
   const f=new File([d.buf],d.name||'workline.xlsx',{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  // 정산대사로 보낸 파일: 개통일 파일(recon1) / 정산예정 파일(recon2) 칸에 넣음. 다른 칸 파일은 그대로 둠
+  if(d.target==='recon1'||d.target==='recon2'){
+    const slot=d.target==='recon1'?1:2;
+    switchTab('recon');
+    await handleFile(slot,f);
+    const fs=document.querySelector('#dz'+slot+' .fs');if(fs&&d.label)fs.textContent='워크라인 '+d.label+' · '+fs.textContent;
+    return;
+  }
   switchTab('audit');
   if(Object.keys(GROUPS).length){if(PENDING.size)await flushPersist();resetAll();}
   await handleFiles([f],d.label||'');

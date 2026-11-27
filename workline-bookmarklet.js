@@ -15,6 +15,7 @@
   const dow = (today.getDay() + 6) % 7;
   const lastMon = new Date(today); lastMon.setDate(today.getDate() - dow - 7);
   const lastSun = new Date(lastMon); lastSun.setDate(lastMon.getDate() + 6);
+  const thisFri = new Date(today); thisFri.setDate(today.getDate() - dow + 4);
 
   const ov = document.createElement('div');
   ov.id = 'kta-ov';
@@ -22,6 +23,7 @@
   const inp = 'width:100%;box-sizing:border-box;height:32px;border:1px solid #d0d5dd;border-radius:6px;padding:0 8px;font-size:13px;margin-top:4px';
   ov.innerHTML =
     '<div style="display:flex;align-items:center;margin-bottom:12px"><b style="font-size:14px;color:#E1362B">KT 정산검수툴로 보내기</b><button id="kta-x" style="margin-left:auto;border:0;background:none;font-size:18px;cursor:pointer;color:#888">×</button></div>' +
+    '<label style="display:block;margin-bottom:8px">보낼 곳<select id="kta-tg" style="' + inp + '"><option value="audit">정산검수</option><option value="recon1">정산대사 · 개통일 파일 (개통완료만)</option><option value="recon2">정산대사 · 정산예정 파일</option></select></label>' +
     '<label style="display:block;margin-bottom:8px">조회 기준<select id="kta-dc" style="' + inp + '"><option value="2">개통일</option><option value="1">접수일</option><option value="4">정산예정</option><option value="5">정산완료</option><option value="6">정산예정(미완료)</option></select></label>' +
     '<div style="display:flex;gap:6px;margin-bottom:8px"><label style="flex:1">시작<input id="kta-f" type="date" style="' + inp + '"></label><label style="flex:1">끝<input id="kta-t" type="date" style="' + inp + '"></label></div>' +
     '<label style="display:flex;align-items:center;gap:6px;margin-bottom:12px"><input id="kta-kt" type="checkbox" checked> KT만 받기 (권장)</label>' +
@@ -30,19 +32,31 @@
   document.body.appendChild(ov);
   const $ = id => ov.querySelector('#' + id);
   $('kta-f').value = fmt(lastMon); $('kta-t').value = fmt(lastSun);
+  // 보낼 곳 ↔ 조회 기준 기본값 맞추기 (정산대사 안내문 기준: 개통일 파일=개통완료·지난주 개통일, 정산예정 파일=이번 주 금요일 정산예정)
+  $('kta-tg').onchange = () => {
+    const tg = $('kta-tg').value;
+    if (tg === 'recon1') { $('kta-dc').value = '2'; $('kta-f').value = fmt(lastMon); $('kta-t').value = fmt(lastSun); }
+    if (tg === 'recon2') { $('kta-dc').value = '4'; $('kta-f').value = fmt(thisFri); $('kta-t').value = fmt(thisFri); }
+  };
+  $('kta-dc').onchange = () => { const dc = $('kta-dc').value, tg = $('kta-tg');
+    if ((dc === '4' || dc === '6') && tg.value === 'audit') tg.value = 'recon2';
+    else if (dc !== '4' && dc !== '6' && tg.value === 'recon2') tg.value = 'audit'; };
   const st = (t, err) => { const e = $('kta-st'); e.textContent = t; e.style.color = err ? '#E1362B' : '#555'; };
   let busy = false;
   $('kta-x').onclick = () => { if (!busy) ov.remove(); };
 
   $('kta-go').onclick = async () => {
     if (busy) return;
-    const dc = $('kta-dc').value, f = $('kta-f').value, t = $('kta-t').value, kt = $('kta-kt').checked;
+    const dc = $('kta-dc').value, f = $('kta-f').value, t = $('kta-t').value, kt = $('kta-kt').checked, tg = $('kta-tg').value;
     if (!f || !t || f > t) { st('기간을 확인해 주세요.', true); return; }
-    // 팝업 차단을 피하려고 클릭 직후 검수툴 창부터 엽니다
-    const win = window.open(TOOL, 'ktaudit');
+    // 팝업 차단을 피하려고 클릭 직후 검수툴 창부터 엽니다.
+    // 이미 열린 검수툴 창은 다시 불러오지 않음 (정산대사 파일 두 개를 차례로 보낼 때 앞 파일이 사라지지 않게)
+    let win = window.open('', 'ktaudit');
     if (!win) { st('팝업이 차단됐어요. 주소창 오른쪽에서 workline.kr 팝업을 허용한 뒤 다시 눌러주세요.', true); return; }
+    let reused = false;
+    try { if (win.location.href === 'about:blank') win.location.href = TOOL; else reused = true; } catch (_) { reused = true; }
     busy = true; $('kta-go').disabled = true; $('kta-go').style.opacity = '.6';
-    const label = $('kta-dc').selectedOptions[0].textContent + ' ' + f + '~' + t + (kt ? ' (KT)' : '');
+    const label = $('kta-dc').selectedOptions[0].textContent + ' ' + f + (f === t ? '' : '~' + t) + (kt ? ' (KT)' : '') + (tg === 'recon1' ? ' 개통완료' : '');
     let ready = false, acked = false;
     const onMsg = e => { if (e.origin !== TOOL_ORIGIN || !e.data) return; if (e.data.type === 'ktaudit-ready') ready = true; if (e.data.type === 'ktaudit-ack') acked = true; };
     window.addEventListener('message', onMsg);
@@ -50,6 +64,7 @@
     try {
       const q = new URLSearchParams({ dateChk: dc, dateFrom: f, dateTo: t });
       if (kt) q.set('articleIdx1', KT_IDX);
+      if (tg === 'recon1') q.set('gaetongCode', '0004'); // 개통완료
       st('파일 생성 요청 중…');
       const r = await fetch('/api/exact/calc/export?' + q, { credentials: 'include' });
       if (!r.ok) {
@@ -74,16 +89,16 @@
       const dr = await fetch('/api/orders/export-jobs/' + job.jobId + '/download', { credentials: 'include' });
       if (!dr.ok) throw new Error('파일을 받지 못했어요 (HTTP ' + dr.status + ')');
       const buf = await dr.arrayBuffer();
-      const msg = { type: 'ktaudit-file', id: 'wl-' + job.jobId, name: job.fileName || '전체정산관리.xlsx', label, buf };
+      const msg = { type: 'ktaudit-file', id: 'wl-' + job.jobId, name: job.fileName || '전체정산관리.xlsx', label, target: tg, buf };
       st('검수툴로 보내는 중…');
       const t1 = Date.now();
       while (!acked) {
         if (win.closed) throw new Error('검수툴 창이 닫혔어요. 다시 눌러주세요.');
         if (Date.now() - t1 > 60000) throw new Error('검수툴 창이 응답하지 않아요. 검수툴 페이지를 새로 고친 뒤 다시 눌러주세요.');
-        if (ready || Date.now() - t1 > 3000) win.postMessage(msg, TOOL_ORIGIN);
+        if (ready || reused || Date.now() - t1 > 3000) win.postMessage(msg, TOOL_ORIGIN);
         await sleep(700);
       }
-      st('✓ ' + (job.rowCount || 0).toLocaleString() + '행을 검수툴로 보냈어요.');
+      st('✓ ' + (job.rowCount || 0).toLocaleString() + '행을 ' + $('kta-tg').selectedOptions[0].textContent + '(으)로 보냈어요.');
       try { win.focus(); } catch (_) {}
       setTimeout(() => ov.remove(), 2500);
     } catch (e) {
