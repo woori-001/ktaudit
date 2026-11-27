@@ -656,10 +656,27 @@ async function parseKTFile(file){
 }
 
 // ══ 그룹핑 & 검수 ══
-function makeKey(r){return normPhone(r.ownerPhone)+'|'+String(r.name||'').trim()+'|'+String(r.partner||'').trim();}
+// ── 동일고객 매칭 (v15, 2026-11-27): 고객명 + 협력점이 같고, 명의자연락처의 "보이는 숫자"가 자리별로 일치하면 같은 고객 ──
+//  연락처가 일부 가려져 내려올 수 있음 (중간 가림 010-****-5678 / 뒷자리 가림 010-1234-**** / 징검다리 010-12**-56** 등)
+//  · 숫자는 그대로, 가림 문자(* ＊ # x X ● ○ •)는 가린 자리('*')로 보고, 그 밖의 글자(하이픈·공백·한글 메모 등)는 무시
+//  · 두 연락처는 길이가 같고, 둘 다 숫자가 보이는 자리의 숫자가 모두 같으면 일치
+//  · 숫자가 하나도 없는(빈) 연락처는 빈 연락처끼리만 묶음
+//  · 고객 키 = 묶인 행들의 보이는 숫자를 합친 패턴|고객명|협력점 → 연락처가 다 보이는 파일은 예전 키와 같아서 완료 표시가 그대로 이어짐
+function phonePattern(p){const t=String(p==null?'':p).replace(/[^0-9*＊#xX●○•]/g,'');if(!/[0-9]/.test(t))return'';return t.replace(/[^0-9]/g,'*');}
+function phoneVisible(p){return(p.match(/[0-9]/g)||[]).length;}
+function phoneCompat(a,b){if(a===''||b==='')return a===b;if(a.length!==b.length)return false;for(let i=0;i<a.length;i++){const x=a[i],y=b[i];if(x!=='*'&&y!=='*'&&x!==y)return false;}return true;}
+function phoneMerge(a,b){let o='';for(let i=0;i<a.length;i++)o+=a[i]!=='*'?a[i]:b[i];return o;}
 function groupCustomers(rows){
+  const buckets={};
+  rows.forEach((r,i)=>{r._gi=i;r._ph=phonePattern(r.ownerPhone);const b=String(r.name||'').trim()+'|'+String(r.partner||'').trim();(buckets[b]=buckets[b]||[]).push(r);});
   const g={};
-  rows.forEach(r=>{const k=makeKey(r);if(!g[k])g[k]={key:k,name:r.name,rows:[]};g[k].rows.push(r);});
+  for(const[b,rs]of Object.entries(buckets)){
+    // 많이 보이는 연락처부터 기준으로 삼아 묶음 (결과가 파일 행 순서에 흔들리지 않게)
+    const sorted=rs.slice().sort((x,y)=>phoneVisible(y._ph)-phoneVisible(x._ph)||(x._ph<y._ph?-1:x._ph>y._ph?1:0)||x._gi-y._gi);
+    const clusters=[];
+    sorted.forEach(r=>{const c=clusters.find(c=>phoneCompat(c.pat,r._ph));if(c){c.pat=phoneMerge(c.pat,r._ph);c.rows.push(r);}else clusters.push({pat:r._ph,rows:[r]});});
+    clusters.forEach(c=>{c.rows.sort((x,y)=>x._gi-y._gi);const k=c.pat+'|'+b;g[k]={key:k,name:c.rows[0].name,rows:c.rows};});
+  }
   return g;
 }
 function inspect(c){
